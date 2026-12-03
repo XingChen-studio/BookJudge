@@ -174,7 +174,7 @@ _GLM_PROMPT = (
     '  "arc": {"ups_downs": "跌宕起伏/平缓推进/一路下沉/一路昂扬/先抑后扬/先扬后抑 之一", '
     '"shape": "用一句话描述整条情感弧线的形状", '
     '"comment": "结合情节说明为什么是这样的走向，≤80字", '
-    '"turning_points": [{"at": "第几段或哪个情节处", "event": "发生什么转折", '
+    '"turning_points": [{"stage_index": 转折后阶段在sentiment中的序号（从1开始）, "at": "哪个情节处", "event": "发生什么转折", '
     '"from": 转折前情绪值, "to": 转折后情绪值}]},\n'
     '  "dimensions": {\n'
     '    "structure": {"score": 0到100的整数, "comment": "一句话总评，≤20字", '
@@ -739,7 +739,8 @@ def _infer_arc(vals):
     tps = []
     for i, d in enumerate(diffs):
         if abs(d) >= 25:
-            tps.append({"at": "第 %d → %d 段" % (i + 1, i + 2),
+            tps.append({"stage_index": i + 2,
+                        "at": "第 %d → %d 段" % (i + 1, i + 2),
                         "event": "情绪由 %+d 变为 %+d" % (vals[i], vals[i + 1]),
                         "from": float(vals[i]), "to": float(vals[i + 1])})
         if len(tps) >= 6:
@@ -1055,9 +1056,13 @@ def _content_from_glm(text, st, data):
                 tv = float(tp.get("to", 0))
             except (TypeError, ValueError):
                 continue
-            tps.append({"at": str(tp.get("at") or "").strip()[:40],
-                        "event": str(tp.get("event") or "").strip()[:120],
-                        "from": fv, "to": tv})
+            point = {"at": str(tp.get("at") or "").strip()[:40],
+                     "event": str(tp.get("event") or "").strip()[:120],
+                     "from": fv, "to": tv}
+            index = tp.get("stage_index")
+            if type(index) is int and 1 <= index <= len(online_sentiment or []):
+                point["stage_index"] = index
+            tps.append(point)
         online_arc = {
             "ups_downs": str(arc.get("ups_downs") or "").strip()[:24],
             "shape": str(arc.get("shape") or "").strip()[:120],
@@ -1549,7 +1554,7 @@ _MERGE_PROMPT_ARC = _HEAD + (
     '  "arc": {"ups_downs": "跌宕起伏/平缓推进/一路下沉/一路昂扬/先抑后扬/先扬后抑 之一", '
     '"shape": "用一句话描述整条情感弧线的形状", '
     '"comment": "结合情节说明为什么是这样的走向，≤80字", '
-    '"turning_points": [{"at": "第几段或哪个情节处", "event": "发生什么转折", '
+    '"turning_points": [{"stage_index": 转折后阶段在sentiment中的序号（从1开始）, "at": "哪个情节处", "event": "发生什么转折", '
     '"from": 转折前情绪值, "to": 转折后情绪值}]},\n'
     '  "yin_yang": {"list": [{"text": "笔记里逐字摘录的原句，≤80字", '
     '"type": "明褒实贬/反问带刺/褒贬混用/语气表里不一 之一", '

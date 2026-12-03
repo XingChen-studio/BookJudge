@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import os
 
-from PySide6.QtCore import (QPoint, QPointF, QPropertyAnimation, QRectF, Qt, QTimer,
+from PySide6.QtCore import (QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, QVariantAnimation,
                             Signal)
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen
 from PySide6.QtWidgets import (QDialog, QFileDialog, QGraphicsOpacityEffect,
@@ -961,6 +961,48 @@ class ContentPage(BasePage):
         return card
 
 
+class _OnlineEmotionChart(fluentqt.LineChart):
+    def __init__(self, values, turns):
+        super().__init__()
+        self.values = values
+        self.turns = turns
+        self.setMouseTracking(True)
+
+    def _positions(self):
+        rect = self.plotRect()
+        return [QPointF(rect.left() + (i + 0.5) * rect.width() / len(self.values),
+                        rect.center().y() - value * rect.height() / 200)
+                for i, value in enumerate(self.values)]
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        accent = QColor(T.color("accent"))
+        painter.setPen(QPen(accent, 2))
+        selected = self.currentRow()
+        for i, pos in enumerate(self._positions()):
+            marked = i in self.turns or i == selected
+            painter.setBrush(accent if marked else QColor(T.color("card")))
+            radius = 7 if i == selected else 5 if marked else 3
+            painter.drawEllipse(pos, radius, radius)
+        painter.end()
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        rect = self.plotRect()
+        pos = event.position()
+        if rect.contains(pos) and rect.width() > 0:
+            column = int((pos.x() - rect.left()) * len(self.values) / rect.width())
+            self.setCurrentPoint(0, min(column, len(self.values) - 1))
+        else:
+            self.setCurrentPoint(-1, -1)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.setCurrentPoint(-1, -1)
+
+
 class EmotionPage(BasePage):
     page_title = "情感曲线 · 情绪如何起伏"
     page_sub = "逐句情感打分后滚动平均，曲线向上是正向情绪，向下是压抑或负面。"
@@ -972,6 +1014,11 @@ class EmotionPage(BasePage):
 
     def build(self, res):
         emo = res.get("emotion") or {}
+        if emo.get("online_sentiment") or (res.get("content") or {}).get("online"):
+            self.lbl_sub.setText("AI 按情节阶段评估全书的情绪起伏。")
+            self._build_online(emo)
+            return
+        self.lbl_sub.setText(self.page_sub)
         n = int(emo.get("sent_count") or 0)
         auto_win = EMO.suggest_window(n) if n else 100
 
@@ -1035,10 +1082,6 @@ class EmotionPage(BasePage):
         self.put_inset(self.lbl_tip, text=True)
         self._first_plot = True
 
-        stats = Card("情感统计")
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(T.SPACE_5)
-        grid.setVerticalSpacing(T.SPACE_2)
         pairs = [
             ("平均情感", "%+.3f" % (emo.get("avg") or 0)),
             ("正向句", "%d" % (emo.get("pos_sent") or 0)),
@@ -1047,6 +1090,14 @@ class EmotionPage(BasePage):
             ("分析句数", "%d" % n),
             ("截断", "是" if emo.get("sent_truncated") else "否"),
         ]
+        self._put_stats(pairs)
+        self._replot()
+
+    def _put_stats(self, pairs, summary=""):
+        stats = Card("情感统计", summary)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(T.SPACE_5)
+        grid.setVerticalSpacing(T.SPACE_2)
         # 每一对「标签 + 数值」自己成组，标签定宽、数值右对齐。
         # 早先是 6 列网格（标签列、数值列交替），Qt 会把列宽平均分配，
         # 「平均情感」和它自己的「+0.000」之间被撑出一大段空白，读起来像两列
@@ -1068,7 +1119,126 @@ class EmotionPage(BasePage):
         stats.add_layout(grid)
         self.put(stats)
 
-        self._replot()
+    def _build_online(self, emo):
+        values = emo.get("online_sentiment") or []
+        if not values:
+            self.put(Card("在线审读未返回情感曲线"))
+            return
+        meta = emo.get("online_sentiment_meta") or []
+        arc = emo.get("online_arc") or {}
+        turns = {}
+        for point in arc.get("turning_points") or []:
+            index = point.get("stage_index")
+            if type(index) is int and 1 <= index <= len(values):
+                turns.setdefault(index - 1, []).append(point)
+
+        self.line = _OnlineEmotionChart(values, turns)
+        self.line.setFixedHeight(360)
+        self.line.setTitle("情感曲线")
+        self.line.setSubtitle("AI 审读 · %d 个情节阶段" % len(values))
+        self.line.setMaximumPointCount(max(240, len(values)))
+        self.line.setXRange(-0.5, len(values) - 0.5)
+        self.line.setYRange(-100, 100)
+        self._series = fluentqt.ChartModel(self.line)
+        self._series.setName("AI 情绪评分")
+        self._series.setPoints([QPointF(i, v) for i, v in enumerate(values)],
+                               [str(i + 1) for i in range(len(values))])
+        self.line.setModel(self._series)
+        self.put_inset(self.line)
+
+        detail = Card(animate=False)
+        heading = Txt("", 15, True, "text", wrap=True)
+        turning = Txt("", 13, False, "body", wrap=True)
+        plot = Txt("", 13, False, "body", wrap=True)
+        for label in (heading, turning, plot):
+            label.setTextFormat(Qt.PlainText)
+            detail.add(label)
+        host = QWidget()
+        host._reveal_items = ()
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(detail)
+        opacity = QGraphicsOpacityEffect(host)
+        opacity.setOpacity(0)
+        host.setGraphicsEffect(opacity)
+        self.put(host)
+        host.hide()
+        anim = QVariantAnimation(host)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        bounce = QEasingCurve(QEasingCurve.OutBack)
+        bounce.setOvershoot(1.65)
+        smooth = QEasingCurve(QEasingCurve.InOutCubic)
+        shown = pending = -1
+        entering = False
+        start_height = target_height = 0
+        start_opacity = 0.0
+
+        def frame(progress):
+            easing = bounce if entering else smooth
+            height = start_height + (target_height - start_height) * easing.valueForProgress(progress)
+            host.setMaximumHeight(max(0, round(height)))
+            fade = smooth.valueForProgress(progress)
+            opacity.setOpacity(start_opacity + ((1.0 if entering else 0.0) - start_opacity) * fade)
+
+        def play(reveal):
+            nonlocal entering, start_height, target_height, start_opacity
+            anim.stop()
+            entering = reveal
+            start_height = 0 if reveal else host.height()
+            start_opacity = opacity.opacity()
+            width = self.line.width() + 2 * T.SHADOW_PAD
+            target_height = (max(layout.totalHeightForWidth(width), detail.sizeHint().height())
+                             if reveal else 0)
+            anim.setDuration(440 if reveal else 180)
+            frame(0.0)
+            anim.start()
+
+        def show_stage(index):
+            nonlocal shown
+            shown = index
+            stage = meta[index] if index < len(meta) else {}
+            points = turns.get(index, [])
+            heading.setText("第 %d 阶段 · %s · 情绪评分 %+d" %
+                            (index + 1, stage.get("stage") or "全书情节", values[index]))
+            events = [" · ".join(filter(None, (p.get("at"), p.get("event"))))
+                      for p in points]
+            turning.setText("转折体现：%s" % "；".join(filter(None, events)))
+            turning.setVisible(any(events))
+            plot.setText("主要情节：%s" % (stage.get("plot") or "AI 未提供情节描述"))
+            host.show()
+            play(True)
+
+        def finished():
+            nonlocal shown
+            if entering:
+                host.setMaximumHeight(16777215)
+            else:
+                host.hide()
+                shown = -1
+                if pending >= 0:
+                    show_stage(pending)
+
+        def hover_stage(index):
+            nonlocal pending
+            pending = index
+            if shown < 0:
+                if index >= 0:
+                    show_stage(index)
+            elif index != shown and entering:
+                play(False)
+
+        anim.valueChanged.connect(frame)
+        anim.finished.connect(finished)
+        self.line.currentPointChanged.connect(lambda _, row: hover_stage(row))
+        self._put_stats([
+            ("平均情绪", "%+.1f" % (sum(values) / len(values))),
+            ("正向阶段", str(sum(v > 0 for v in values))),
+            ("负向阶段", str(sum(v < 0 for v in values))),
+            ("中性阶段", str(values.count(0))),
+            ("起伏幅度", str(max(values) - min(values))),
+            ("情节阶段", str(len(values))),
+        ], " · ".join(filter(None, (arc.get("ups_downs"), arc.get("shape")))))
 
     def _use_auto_window(self):
         res = self.res or {}
