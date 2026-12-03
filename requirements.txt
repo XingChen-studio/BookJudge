@@ -1,0 +1,24 @@
+# 书评官 BookJudge · 运行所需第三方依赖
+#
+# 重要：新版界面（FluentQt）要求 Python 3.11 ~ 3.13。
+#       3.14 及以上暂时没有对应的 FluentQt wheel，装了也起不来。
+#       Python 3.14 上会自动回退到旧版 PyQt-Fluent-Widgets 界面。
+#
+# 安装方式（二选一）：
+#   1) 一键安装：双击同目录「一键安装依赖.bat」
+#   2) 手动安装：在命令行执行  pip install -r requirements.txt
+#
+# 界面：PySide6 + FluentQt（Win11 Fluent 风格，MIT）
+#   自绘图表（环形评分、雷达、折线、权重彩带）直接用 QtPainter，无需额外库。
+PySide6>=6.8
+FluentQt>=1.11
+
+# 旧版界面用的 Fluent 组件库（FluentQt 不可用时自动回退到这里）
+PySide6-Fluent-Widgets>=1.11.3
+
+# 中文分词 / 主题词抽取（内容概览的人物识别与主题词卡）
+#   pip install jieba
+jieba>=0.42.1
+
+# 可选：GLM 在线分析（不装也能用，全部离线指标照常计算）
+zai-sdk>=0.2.2
