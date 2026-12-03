@@ -43,6 +43,7 @@ from .pages import (AnglesPage, AspectsPage, ContentPage, DetailPage, DiagPage,
                     EditorialPage, EmotionPage, EmptyPage, ReportPage, SuitPage,
                     Txt, _toast)
 from .skeleton import SkeletonPage
+from .tooltip import ToolTipBubble
 from .tween import ProgressTween
 from .widgets import Card, JellyToggle, font
 from .springs import reduced_motion
@@ -86,107 +87,6 @@ _HANDOVER_MS = 300
 # 两个 OutQuint 一起跑，骨架 160ms 走完、内容 300ms 走完，前 80ms 内容已经
 # 过半、骨架只剩不到 5%，既没有空帧，也没有长时间各占一半的双影。
 _HANDOVER_DELAY = 0
-
-
-class _ToolTipBubble(QWidget):
-    """项目内自绘的轻量提示气泡。
-
-    Qt 的原生 QToolTip 在 FluentQt 的暗色令牌下会变成「深底 + 深色字」，
-    而且不同 Windows 版本的原生 tooltip 配色也会漂移。导航栏的提示只有
-    一行短文字，直接自绘成跟随本项目主题的胶囊最稳：浅色是白底深字，
-    深色是深底浅字，同时避开原生提示窗口的 DPI / 阴影差异。
-    """
-
-    def __init__(self, parent=None):
-        super().__init__(parent, Qt.ToolTip | Qt.FramelessWindowHint |
-                         Qt.NoDropShadowWindowHint)
-        self.setObjectName("bookjudge_tooltip")
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setFocusPolicy(Qt.NoFocus)
-        self._text = ""
-        self._font = font(12)
-        self._anchor = QRect()
-        self._to_right = True
-        self._open_timer = QTimer(self)
-        self._open_timer.setSingleShot(True)
-        self._open_timer.setInterval(380)
-        self._open_timer.timeout.connect(self._show_pending)
-        self.hide()
-        T.theme_bus.changed.connect(self._refresh)
-
-    def _refresh(self):
-        if self.isVisible():
-            self._show_pending()
-        else:
-            self.update()
-
-    def schedule(self, text, anchor, to_right=True):
-        self._text = str(text or "")
-        self._anchor = QRect(anchor)
-        self._to_right = bool(to_right)
-        if not self._text:
-            self.cancel()
-            return
-        if self.isVisible():
-            self._open_timer.stop()
-            self._show_pending()
-            return
-        self._open_timer.start()
-
-    def cancel(self):
-        self._open_timer.stop()
-        self.hide()
-
-    def _show_pending(self):
-        text, anchor = self._text, self._anchor
-        if not text or anchor.isNull():
-            return
-        to_right = self._to_right
-        self._text = str(text or "")
-        fm = self.fontMetrics()
-        width = max(56, fm.horizontalAdvance(self._text) + 24)
-        height = fm.height() + 14
-        self.setFixedSize(width, height)
-        # 侧栏展开时放在文字右侧偏上；折叠时放在 48px 图标栏右侧。
-        if to_right:
-            x = anchor.x() + anchor.width() + 10
-        else:
-            x = anchor.x() - width - 10
-        y = anchor.y() + (anchor.height() - height) // 2
-        screen = QApplication.screenAt(anchor.center())
-        if screen is not None:
-            avail = screen.availableGeometry()
-            x = max(avail.left() + 4, min(x, avail.right() - width - 4))
-            y = max(avail.top() + 4, min(y, avail.bottom() - height - 4))
-        self.move(int(x), int(y))
-        self.update()
-        self.show()
-        self.raise_()
-
-    def paintEvent(self, _e):
-        dark = T.is_dark()
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        # 与卡片同一套「底色 + 柔和阴影」：提示浮在内容上，不做透明玻璃，
-        # 保证小字号在复杂背景上仍然清楚。
-        shadow = QColor(0, 0, 0, 34 if not dark else 70)
-        p.setPen(Qt.NoPen)
-        p.setBrush(shadow)
-        p.drawRoundedRect(rect.translated(0, 2), 7, 7)
-        p.setBrush(T.color("card", dark))
-        p.setPen(QPen(T.color("border", dark), 1))
-        p.drawRoundedRect(rect, 7, 7)
-        p.setFont(self._font)
-        p.setPen(T.color("text", dark))
-        p.drawText(rect.adjusted(12, 0, -12, 0),
-                   Qt.AlignLeft | Qt.AlignVCenter, self._text)
-
-    def hideEvent(self, event):
-        self._open_timer.stop()
-        super().hideEvent(event)
 
 
 def _icon(name):
@@ -857,7 +757,7 @@ class JudgeWindow(Window):
 
         self.nav_pane = NavPane(self)
         self.nav_pane.activated.connect(self._switch_to)
-        self._tooltip_bubble = _ToolTipBubble()
+        self._tooltip_bubble = ToolTipBubble()
         for _button in self.nav_pane._buttons:
             _button.installEventFilter(self)
             _button.setProperty("_tip_bubble", True)
@@ -954,6 +854,7 @@ class JudgeWindow(Window):
         choices = [(key, GLM.glm_short_name(key), GLM.GLM_MODEL_NAMES.get(key, key))
                    for key in GLM.GLM_MODEL_CHOICES]
         self.model_picker = ModelPicker(choices, GLM.GLM_MODEL)
+        self.model_picker.set_tooltip_bubble(self._tooltip_bubble)
         self.model_picker.selected.connect(self._set_model)
         model_layout.addWidget(self.model_picker)
         model_slot = SettingsRow(model)

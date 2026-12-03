@@ -1,11 +1,36 @@
 """Inline accordion for the sidebar's review model choices."""
-from PySide6.QtCore import QPointF, Qt, QVariantAnimation, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 from fluentqt import Button
 
 from . import theme as T
+from .model_logos import logo_icon, logo_size
 from .springs import progress, reduced_motion
+
+
+class _ModelButton(Button):
+    def __init__(self, text):
+        super().__init__(text)
+        self._tooltip = ""
+        self._bubble_getter = None
+
+    def set_bubble(self, text, bubble_getter):
+        self._tooltip = str(text or "")
+        self._bubble_getter = bubble_getter
+
+    def enterEvent(self, event):
+        bubble = self._bubble_getter() if self._bubble_getter else None
+        if bubble is not None:
+            anchor = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
+            bubble.schedule(self._tooltip, anchor, placement="right")
+        return super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        bubble = self._bubble_getter() if self._bubble_getter else None
+        if bubble is not None:
+            bubble.cancel()
+        return super().leaveEvent(event)
 
 
 class _PickerHeader(Button):
@@ -33,6 +58,7 @@ class ModelPicker(QWidget):
     def __init__(self, choices, current):
         super().__init__()
         self._names = {key: (short, full) for key, short, full in choices}
+        self._tooltip_bubble = None
         self.opened = False
         self.progress = 0.0
         layout = QVBoxLayout(self)
@@ -50,10 +76,12 @@ class ModelPicker(QWidget):
         rows.setSpacing(4)
         self.buttons = {}
         for key, short, full in choices:
-            button = Button(short)
+            button = _ModelButton(short)
             button.setFluentStyle(Button.ButtonStyle.Standard)
             button.setFixedHeight(28)
-            button.setToolTip(full)
+            button.setIcon(logo_icon(key, 16))
+            button.setIconSize(logo_size(16))
+            button.set_bubble(full, lambda: self._tooltip_bubble)
             button.setCursor(Qt.PointingHandCursor)
             button.clicked.connect(lambda _checked=False, key=key: self._choose(key))
             rows.addWidget(button)
@@ -70,7 +98,8 @@ class ModelPicker(QWidget):
     def set_current(self, key):
         short, full = self._names.get(key, (key, key))
         self.header.setText(short)
-        self.header.setToolTip(full)
+        self.header.setIcon(logo_icon(key, 16))
+        self.header.setIconSize(logo_size(16))
         self.current = key
         self._describe()
         for model, button in self.buttons.items():
@@ -80,6 +109,9 @@ class ModelPicker(QWidget):
     def _describe(self):
         state = "已展开" if self.opened else "已收起"
         self.header.setAccessibleName(f"审读模型选项：{self.header.text()}，{state}")
+
+    def set_tooltip_bubble(self, bubble):
+        self._tooltip_bubble = bubble
 
     def _choose(self, key):
         self.header.setFocus(Qt.OtherFocusReason)
