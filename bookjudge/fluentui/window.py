@@ -40,7 +40,8 @@ from .motion import BackgroundNavigation, ParticleLayer, StartupOverlay
 from .model_picker import ModelPicker
 from .submit_morph import SubmitMorph
 from .pages import (AnglesPage, AspectsPage, ContentPage, DetailPage, DiagPage,
-                    EmotionPage, EmptyPage, ReportPage, SuitPage, Txt, _toast)
+                    EditorialPage, EmotionPage, EmptyPage, ReportPage, SuitPage,
+                    Txt, _toast)
 from .skeleton import SkeletonPage
 from .tween import ProgressTween
 from .widgets import Card, JellyToggle, font
@@ -55,6 +56,7 @@ NAV_ITEMS = [
     ("情感曲线", "Heart"),
     ("鉴赏维度", "Star"),
     ("适合人群", "Group"),
+    ("编辑总评", "Edit"),
     ("诊断建议", "Shield"),
     ("报告原文", "Document"),
 ]
@@ -867,12 +869,12 @@ class JudgeWindow(Window):
         self._host = self.nav.contentHost()
         self.pages = [
             DetailPage(), AnglesPage(), ContentPage(), EmotionPage(),
-            AspectsPage(), SuitPage(), DiagPage(), ReportPage(),
+            AspectsPage(), SuitPage(), EditorialPage(), DiagPage(), ReportPage(),
         ]
         for p in self.pages:
             self._host.addOwnedPage(p)
-        self.page_report = self.pages[7]
-        self.page_diag = self.pages[6]
+        self.page_report = self.pages[8]
+        self.page_diag = self.pages[7]
         self.page_suit = self.pages[5]
         self.page_empty = EmptyPage()
         self._host.addOwnedPage(self.page_empty)

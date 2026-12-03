@@ -60,6 +60,7 @@ def analyze_text(text, path="", encoding="", online=None, progress=None):
     online_aspects = None
     online_angles = None
     online_audience = None
+    online_editorial = None
     if online is not False:
         def _glm_progress(pct, note=""):
             # 在线分析占 12% ~ 88%，本地统计已经用掉开头一段
@@ -67,6 +68,8 @@ def analyze_text(text, path="", encoding="", online=None, progress=None):
 
         glm = glm_client._try_glm(text, st, name, progress=_glm_progress,
                                   emo=emo)
+        if not glm and glm_client.glm_enabled():
+            raise glm_client.AIConnectionError(glm_client.AI_CONNECTION_FAILURE)
         if glm:
             content, wonder, online_used = glm
             online_dims = content.pop("online_dimensions", None)
@@ -79,6 +82,7 @@ def analyze_text(text, path="", encoding="", online=None, progress=None):
             online_aspects = content.pop("online_aspects", None)
             online_angles = content.pop("online_angles", None)
             online_audience = content.pop("online_audience", None)
+            online_editorial = content.pop("online_editorial", None)
     if online_sent:
         emo["online_sentiment"] = online_sent
         emo["online_sentiment_meta"] = online_sent_meta or []
@@ -204,6 +208,7 @@ def analyze_text(text, path="", encoding="", online=None, progress=None):
         "angles": angle_map,
         "online_arc": online_arc,
         "audience": online_audience,
+        "editorial": online_editorial,
         "elapsed": round(time.time() - t0, 3),
         "analyzed_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -247,7 +252,10 @@ def _analysis_worker_main(conn, text, path, encoding, online, model="",
         conn.send(("done", result, glm_client.GLM_LAST_ERROR))
     except BaseException as exc:
         try:
-            conn.send(("error", "%s: %s" % (type(exc).__name__, exc)))
+            if isinstance(exc, glm_client.AIConnectionError):
+                conn.send(("ai_error", str(exc)))
+            else:
+                conn.send(("error", "%s: %s" % (type(exc).__name__, exc)))
         except Exception:
             pass
     finally:

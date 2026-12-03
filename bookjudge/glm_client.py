@@ -590,6 +590,23 @@ def _glm_ask(system, user, max_tokens=1800, timeout=_GLM_HTTP_TIMEOUT):
         raise _GlmTransientError("网络/调用失败：%s" % exc)
 
 
+AI_CONNECTION_FAILURE = "分析失败，无法连接至AI，请重试。"
+
+
+class AIConnectionError(RuntimeError):
+    """An analysis request exhausted its connection retry budget."""
+
+
+def _ask_for_analysis(system, user, max_tokens, timeout):
+    for attempt in range(6):
+        try:
+            return _glm_ask(system, user, max_tokens=max_tokens, timeout=timeout)
+        except _GlmTransientError as exc:
+            if attempt == 5:
+                raise AIConnectionError(AI_CONNECTION_FAILURE) from exc
+            time.sleep(min(2 ** attempt, 8))
+
+
 def _run_parallel(tasks, workers=None):
     """并发执行一组无参函数，返回与输入同序的 [(成功, 结果, 异常)]。
 
@@ -1018,6 +1035,10 @@ def _content_from_glm(text, st, data):
     acts = _acts_from_glm(data.get("plot_acts"), summary, text)
     key_points = _points_from_glm(data.get("key_points"), summary)
     online_audience = _audience_from_glm(data.get("audience"))
+    online_editorial = data.get("editorial_review") if isinstance(data.get("editorial_review"), dict) else None
+    if online_editorial is not None:
+        online_editorial = dict(online_editorial)
+        online_editorial["online"] = True
     # 在线情感弧线：GLM 按情节阶段给出的情绪值（范围 -100~100）。
     # 新格式是 [{"stage","value","plot","mood"}, ...]；同时兼容旧版纯整数数组。
     online_sentiment = None
@@ -1248,6 +1269,7 @@ def _content_from_glm(text, st, data):
         "protagonist": _protagonist_from_glm(data.get("protagonist")),
         "online": True,
         "online_audience": online_audience,
+        "online_editorial": online_editorial,
         "online_sentiment": online_sentiment,
         "online_sentiment_meta": online_sentiment_meta,
         "online_arc": online_arc,
@@ -1437,15 +1459,30 @@ _MERGE_PROMPT_AUDIENCE = _HEAD + (
     '    "avoid": ["这类人可能会不适应：具体原因，30~80字"],\n'
     '    "profile": {"threshold": 0到100的整数, "plot": 0到100的整数, '
     '"emotion": 0到100的整数, "length": 0到100的整数}\n'
+    "  },\n"
+    '  "editorial_review": {\n'
+    '    "headline": "编辑总评 · 这是不是一本好书？",\n'
+    '    "verdict": "一句话结论（如：这是一本有条件推荐的作品），不超过40字",\n'
+    '    "strength": "最成功之处是什么，引用书里的具体情节或手法说明，100~180字",\n'
+    '    "weakness": "最影响阅读的是什么，同样落到具体情节上，100~180字",\n'
+    '    "bottom_line": "尽管存在不足，核心是否仍然成立；适合哪类读者、不建议哪类读者首选，100~180字"\n'
     "  }\n"
     "}\n"
-    "要求：summary 一句话点明这本书写给谁；"
-    "fit 给 4~6 类读者，name 用具体的读者画像（不要写「所有人」「读者」这种空词），"
-    "score 为该人群的匹配度（0~100 整数，要有区分度，不要全部 90+），"
-    "reason 必须引用书里的具体特征（节奏、语言、情绪浓度、篇幅、题材）说明为什么适合；"
-    "avoid 给 2~4 条「可能不适合」的具体原因，同样要落到书的特征上；"
-    "profile 四个 0~100 的整数分别表示 阅读门槛/情节浓度/情感浓度/篇幅负担，"
-    "数值要能和你给出的 fit/avoid 互相印证。"
+    "要求：\n"
+    "1) audience.summary 一句话点明这本书写给谁；"
+    "audience.fit 给 4~6 类读者，name 用具体的读者画像（不要写「所有人」「读者」这种空词），"
+    "audience.score 为该人群的匹配度（0~100 整数，要有区分度，不要全部 90+），"
+    "audience.reason 必须引用书里的具体特征（节奏、语言、情绪浓度、篇幅、题材）说明为什么适合；"
+    "audience.avoid 给 2~4 条「可能不适合」的具体原因，同样要落到书的特征上；"
+    "audience.profile 四个 0~100 的整数分别表示 阅读门槛/情节浓度/情感浓度/篇幅负担，"
+    "数值要能和你给出的 audience.fit/audience.avoid 互相印证；\n"
+    "2) editorial_review 是一份完整编辑总评：verdict 先给出明确判断；"
+    "strength 说明全书最成功之处，必须落到具体情节、人物关系或叙事手法；"
+    "weakness 说明最影响阅读的短板，也必须给出具体情节或文本表现；"
+    "bottom_line 给出阅读决策：哪些读者可以直接读，哪些适合先试读或另选，说明适用条件。"
+    "不要复述 verdict，也不要重复 strength 或 weakness 中的评价、举例或情节。"
+    "四个字段都必须给出，避免只讲空泛形容词；\n"
+    "3) 必须返回合法 JSON，字段名与上面完全一致。"
 )
 
 # 组四：五维评分（结构/文采/可读/规范/原创）
@@ -1641,7 +1678,7 @@ def _glm_chunk_note(name, body, index, total, start, text_len):
     head = "【第 %d 段 / 共 %d 段｜原文进度约 %d%%】" % (
         index, total, int(start * 100 / max(1, text_len)))
     user = "书名：%s\n%s\n\n正文：\n%s" % (name or "未命名文本", head, body)
-    out = _glm_ask(_GLM_CHUNK_PROMPT, user, max_tokens=1750,
+    out = _ask_for_analysis(_GLM_CHUNK_PROMPT, user, max_tokens=1750,
                    timeout=_GLM_HTTP_TIMEOUT)
     data = _extract_json(out)
     if not isinstance(data, dict):
@@ -1691,7 +1728,7 @@ def _glm_fold(notes, name, part, parts):
             % (name or "未命名文本", part, parts,
                int((part - 1) * 100 / parts), int(part * 100 / parts),
                _notes_text(notes, "【本阶段第 %d 段笔记】")))
-    out = _glm_ask(_GLM_FOLD_PROMPT, user, max_tokens=2200,
+    out = _ask_for_analysis(_GLM_FOLD_PROMPT, user, max_tokens=2200,
                    timeout=_GLM_HTTP_TIMEOUT)
     data = _extract_json(out)
     if not isinstance(data, dict):
@@ -1726,7 +1763,7 @@ def _fold_notes(notes, name, report=None):
         folded = []
         done = 0
         for k, (ok, out, exc) in enumerate(results):
-            if isinstance(exc, _GlmAuthError):
+            if isinstance(exc, (_GlmAuthError, AIConnectionError)):
                 raise exc
             if ok and isinstance(out, dict):
                 folded.append(out)
@@ -1769,7 +1806,7 @@ _MERGE_GROUPS = (
     ("弧线", _MERGE_PROMPT_ARC, 3000),
     ("推进", _MERGE_PROMPT_PLOT, 3000),
     ("五维", _MERGE_PROMPT_SCORE, 3000),
-    ("人群", _MERGE_PROMPT_AUDIENCE, 2600),
+    ("人群", _MERGE_PROMPT_AUDIENCE, 3400),
     ("判定", _MERGE_PROMPT_VERDICT, 1800),
     ("鉴赏", _MERGE_PROMPT_ASPECT, 2400),
     ("人物", _MERGE_PROMPT_STORY, 3000),
@@ -1779,7 +1816,7 @@ _SINGLE_GROUPS = (
     ("弧线", _SINGLE_PROMPT_ARC, 3000),
     ("推进", _SINGLE_PROMPT_PLOT, 3000),
     ("五维", _SINGLE_PROMPT_SCORE, 3000),
-    ("人群", _SINGLE_PROMPT_AUDIENCE, 2600),
+    ("人群", _SINGLE_PROMPT_AUDIENCE, 3400),
     ("判定", _SINGLE_PROMPT_VERDICT, 1800),
     ("鉴赏", _SINGLE_PROMPT_ASPECT, 2400),
     ("人物", _SINGLE_PROMPT_STORY, 3000),
@@ -1813,9 +1850,9 @@ def _ask_groups(groups, user, report=None, stage="汇总", pct=92, span=6.0):
         last = None
         for attempt in range(_GROUP_RETRY):
             try:
-                return _glm_ask(prompt, user, max_tokens=tokens,
+                return _ask_for_analysis(prompt, user, max_tokens=tokens,
                                 timeout=_GLM_HTTP_TIMEOUT)
-            except _GlmAuthError:
+            except (_GlmAuthError, AIConnectionError):
                 raise
             except Exception as exc:
                 last = exc
@@ -1865,7 +1902,7 @@ def _ask_groups(groups, user, report=None, stage="汇总", pct=92, span=6.0):
                 data.update(parsed)
                 continue
             exc = exc or ValueError("未能解析出 JSON")
-        if isinstance(exc, _GlmAuthError):
+        if isinstance(exc, (_GlmAuthError, AIConnectionError)):
             raise exc
         errors.append("%s组：%s" % (label, exc))
 
@@ -1930,11 +1967,12 @@ def _read_chunks(chunks, name, text_len, report):
     done = [0]
     lock = threading.Lock()
     auth_failed = []
+    connection_errors = []
     results = [None] * total
 
     def _work(pos, item):
         idx, tot, start, body = item
-        if auth_failed:
+        if auth_failed or connection_errors:
             return
         for attempt in range(_GLM_CHUNK_RETRY):
             try:
@@ -1946,6 +1984,10 @@ def _read_chunks(chunks, name, text_len, report):
                 GLM_LAST_ERROR = str(exc)
                 with lock:
                     auth_failed.append(str(exc))
+                return
+            except AIConnectionError as exc:
+                with lock:
+                    connection_errors.append(exc)
                 return
             except _GlmTransientError as exc:
                 with lock:
@@ -1979,6 +2021,8 @@ def _read_chunks(chunks, name, text_len, report):
                     f.result()
                 except Exception:
                     pass
+    if connection_errors:
+        raise connection_errors[0]
     if auth_failed:
         return _AUTH_FAILED
     return [n for n in results if n]
@@ -2032,6 +2076,8 @@ def _try_glm(text, st, name="", progress=None, emo=None):
                 data = _glm_single(_glm_sample(text), name, report=_report)
                 _report(92, "正在整理结论…")
                 return _done(data)
+            except AIConnectionError:
+                raise
             except _GlmAuthError as exc:
                 GLM_AVAILABLE = False
                 GLM_LAST_ERROR = str(exc)
@@ -2064,6 +2110,8 @@ def _try_glm(text, st, name="", progress=None, emo=None):
         _report(88, "分段通读失败，改为整体分析…")
         try:
             return _done(_glm_single(_glm_sample(text), name, report=_report))
+        except AIConnectionError:
+            raise
         except Exception as exc:
             last_err = str(exc) or exc.__class__.__name__
         GLM_LAST_ERROR = last_err
@@ -2088,6 +2136,8 @@ def _try_glm(text, st, name="", progress=None, emo=None):
         try:
             data = _glm_merge(notes, name, report=_report)
             return _done(data)
+        except AIConnectionError:
+            raise
         except _GlmAuthError as exc:
             GLM_AVAILABLE = False
             GLM_LAST_ERROR = str(exc)

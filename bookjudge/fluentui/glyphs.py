@@ -28,6 +28,7 @@ _FALLBACK = {
     "Star": 0xF70F,
     "Group": 0xF465,
     "Document": 0xF378,
+    "Edit": 0xF3DD,  # FluentQt: ic_fluent_edit_20_regular
     "Menu": 0xF4E1,
     "Folder": 0xF418,
     "Search": 0xF68F,

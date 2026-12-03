@@ -1898,6 +1898,128 @@ class SuitPage(BasePage):
         return row
 
 
+class EditorialPage(BasePage):
+    """在线 AI 生成编辑总评，或根据本地指标生成编辑建议。"""
+    page_title = "编辑总评"
+    page_sub = "从编辑视角回答：这是不是一本好书，最值得读在哪里，又有什么地方值得警惕。"
+
+    def update_result(self, res):
+        editorial = res.get("editorial") or {}
+        if getattr(self, "lbl_sub", None) is not None:
+            if editorial.get("online"):
+                self.lbl_sub.setText("在线 AI 编辑总评 · 已结合全文情节给出结论")
+            else:
+                self.lbl_sub.setText("本地编辑总评 · 根据多维评分自动生成")
+        super().update_result(res)
+
+    def build(self, res):
+        editorial = res.get("editorial") or {}
+        if editorial:
+            self._build_editorial(editorial)
+            return
+        self._build_local(res)
+
+    def _build_editorial(self, editorial):
+        verdict = (editorial.get("verdict") or "").strip()
+        strength = (editorial.get("strength") or "").strip()
+        weakness = (editorial.get("weakness") or "").strip()
+        bottom_line = (editorial.get("bottom_line") or "").strip()
+        # 忽略空白和标点，避免模型仅换了标点就把同一段话显示两次。
+        def text_key(text):
+            return "".join(c for c in text.casefold() if c.isalnum())
+
+        if text_key(bottom_line) in {text_key(t) for t in (verdict, strength, weakness)}:
+            bottom_line = ""
+
+        card = Card()
+        if editorial.get("online"):
+            badge_row = QHBoxLayout()
+            badge_row.addWidget(widgets.Badge("AI 审读", tone="accent"))
+            badge_row.addStretch(1)
+            card.add_layout(badge_row)
+        if verdict:
+            card.add(Txt(verdict, 18, True, "text", True))
+        if strength:
+            card.add(Divider())
+            card.add(Txt("最成功之处", 13, True, "text"))
+            card.add(Txt(strength, 13, False, "body", True))
+        if weakness:
+            card.add(Txt("最影响阅读", 13, True, "text"))
+            card.add(Txt(weakness, 13, False, "body", True))
+        if bottom_line:
+            card.add(Txt("核心结论", 13, True, "text"))
+            card.add(Txt(bottom_line, 13, False, "body", True))
+        self.put(card)
+
+    def _build_local(self, res):
+        dims = res.get("dimensions") or {}
+        total = res.get("total") or 0
+
+        structure = _clamp01(_num((dims.get("structure") or {}).get("ratio")))
+        richness = _clamp01(_num((dims.get("richness") or {}).get("ratio")))
+        readability = _clamp01(_num((dims.get("readability") or {}).get("ratio")))
+        originality = _clamp01(_num((dims.get("originality") or {}).get("ratio")))
+        cleanliness = _clamp01(_num((dims.get("cleanliness") or {}).get("ratio")))
+
+        if total >= 88:
+            verdict = "这是一本整体完成度很高、值得优先阅读的作品。"
+        elif total >= 76:
+            verdict = "这是一本值得推荐阅读的作品。"
+        elif total >= 64:
+            verdict = "这是一本优缺点都比较明显，可以有条件阅读的作品。"
+        elif total >= 50:
+            verdict = "这是一本只适合特定读者、阅读前需要降低预期的作品。"
+        else:
+            verdict = "这是一本整体表现较弱，不太建议作为优先选择的读物。"
+
+        strength_parts = []
+        if richness >= 0.75:
+            strength_parts.append("文采与词汇表现突出，描写有较强的感染力")
+        if structure >= 0.70:
+            strength_parts.append("结构较为完整，情节和章节安排清晰连贯")
+        if originality >= 0.70:
+            strength_parts.append("题材或写法具有一定原创性，辨识度较高")
+        if cleanliness >= 0.70:
+            strength_parts.append("文本规范度较好，语言基础扎实")
+        if not strength_parts:
+            strength_parts.append("各项指标相对均衡，尚未形成特别突出的单项优势")
+
+        weakness_parts = []
+        if structure < 0.55:
+            weakness_parts.append("结构完整性偏弱，部分情节衔接不够充分")
+        if richness < 0.55:
+            weakness_parts.append("文采与词汇表现偏弱，语言感染力不足")
+        if readability < 0.55:
+            weakness_parts.append("可读性偏低，表达或节奏可能增加阅读负担")
+        if cleanliness < 0.55:
+            weakness_parts.append("文本规范度不足，存在较多语言层面的问题")
+        if originality < 0.55:
+            weakness_parts.append("原创性表现不足，内容或写法趋同")
+        if not weakness_parts:
+            weakness_parts.append("没有明显短板，主要问题集中在局部细节而非整体表现")
+
+        if total >= 88:
+            next_step = "如果正在几本书之间做选择，可以把这本排在前面。"
+        elif total >= 76:
+            next_step = "题材合口味的话，可以直接开始读。"
+        elif total >= 64:
+            next_step = "建议先读一章，再决定是否继续。"
+        elif total >= 50:
+            next_step = "只有对题材特别感兴趣时，才建议先试读。"
+        else:
+            next_step = "如果手头还有同类读物，建议先看其他选择。"
+        bottom_line = "本地综合评分 %.1f / 100。%s" % (total, next_step)
+
+        self._build_editorial({
+            "verdict": verdict,
+            "strength": "；".join(strength_parts) + "。",
+            "weakness": "；".join(weakness_parts) + "。",
+            "bottom_line": bottom_line,
+            "online": False,
+        })
+
+
+
 class EmptyPage(Page):
     """未分析时的欢迎页（透明，露出 Mica 材质）。"""
 
