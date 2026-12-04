@@ -27,6 +27,20 @@ _STAGGER_POSITION = curve(velocity=3.0, bounce=_STAGGER_OVERSHOOT, rate=9.0)
 _STAGGER_OPACITY = T.ease_out()
 
 
+def rise_distance(dy=_RISE_PX):
+    """入场位移距离；系统开了「减少动态效果」时归零，只保留淡入。
+
+    淡入本身不引起前庭不适，位移才会。所以这里不是把动画关掉（那样内容
+    会硬闪出来），而是把「从下托上来」的那 8px 收掉，观感是安静的溶解。
+    """
+    try:
+        if T.reduced_motion():
+            return 0.0
+    except Exception:
+        pass
+    return float(dy)
+
+
 def font(px_size, bold=False, family="Microsoft YaHei UI", tabular=True):
     """正文/标题字体。
 
@@ -225,7 +239,7 @@ class _RiseEffect(QGraphicsEffect):
         super().__init__(parent)
         self._opacity = 0.0
         self._progress = 0.0
-        self._dy = float(dy)
+        self._dy = rise_distance(dy)
         self._offset = self._dy
         self.bounce = False
 
@@ -312,10 +326,16 @@ def _rise(widget, duration=260, dy=_RISE_PX, bounce=False):
     try:
         # 已经 hold 过的控件复用同一个效果器：换一个新的会先以不透明画一帧，
         # 也就是「闪一下才淡入」。
+        dy = rise_distance(dy)
         eff = widget.graphicsEffect()
         if not isinstance(eff, _RiseEffect):
             eff = _RiseEffect(widget, dy=dy)
             widget.setGraphicsEffect(eff)
+        elif abs(eff._dy - dy) > 1e-4:
+            # 复用旧效果器时把距离同步过去：hold 阶段建的效果器可能带着
+            # 上一轮的位移值，主题或系统设置刚变过就会对不上。
+            eff._dy = dy
+            eff._offset = (1.0 - eff._opacity) * dy
         eff.bounce = bounce
         eff.set_progress(0.0)
         anim = QPropertyAnimation(eff, b"progress", widget)
@@ -494,6 +514,11 @@ class ChartScroll(QScrollArea, Themed):
 
     # 提前量：控件顶部进入视口下沿往下的这段距离就开始播，滚到眼前时正好落定。
     REVEAL_PRELOAD = 90
+    # 同一批进入视口的块也要错开，否则快速滚动时它们会「啪」地一起亮起来。
+    # 40ms 比切页的 50ms 略紧：滚动是用户自己在动的，节奏拖长会显得跟不上手。
+    REVEAL_STEP = 40
+    # 一批最多铺开的时长上限：视口里挤进七八块时，最后一块不该等半秒。
+    REVEAL_SPREAD = 240
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -567,6 +592,8 @@ class ChartScroll(QScrollArea, Themed):
     def _reveal_visible(self):
         lo, hi = self._viewport_band()
         pending = []
+        # 这一批里已经浮现过几块——用来算错峰延迟。
+        shown = 0
         for w in self._reveal_targets():
             if getattr(w, "_revealed", False):
                 continue
@@ -605,10 +632,19 @@ class ChartScroll(QScrollArea, Themed):
                 w._revealed = True
             except Exception:
                 pass
+            # 同批错峰：视口里一次进来好几块时，从上到下依次浮现，而不是
+            # 整片同时亮起。延迟按 40ms 递增，超过 REVEAL_SPREAD 就不再往后
+            # 推（第 7 块以后都跟第 7 块同时），否则快速滚动会追不上手。
+            delay = min(shown * self.REVEAL_STEP, self.REVEAL_SPREAD)
+            shown += 1
             if hasattr(w, "_play_reveal"):
-                _safe_call(w, "_play_reveal")
+                fn = lambda w=w: _safe_call(w, "_play_reveal")
             else:
-                _rise(w, 260)
+                fn = lambda w=w: _rise(w, 260)
+            if delay <= 0:
+                fn()
+            else:
+                QTimer.singleShot(int(delay), fn)
         return pending
 
     def resizeEvent(self, e):

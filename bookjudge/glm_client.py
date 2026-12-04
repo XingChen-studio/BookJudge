@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""在线审读：智谱 GLM 与阿里云百炼千问。"""
+"""在线审读：智谱 GLM、阿里云百炼千问与 DeepSeek。"""
 from __future__ import annotations
 
 import json
@@ -9,6 +9,7 @@ import threading
 import time
 
 from . import constants as C
+from . import providers as _PROV
 from .angles import ANGLE_ORDER
 from .aspects import ASPECT_ORDER
 from .constants import CJK_RE, DIM_ORDER, fmt_int
@@ -29,10 +30,9 @@ from .content import _extract_characters, _split_chapters
 # 一旦某次调用失败就置为 False，避免后续反复超时；界面上的「重连」按钮会把它
 # 重置回 None 重新尝试。
 
-# API Key 直接写入源码；如需隐藏，可设置环境变量 GLM_API_KEY 覆盖本值
-# （注意：明文 Key 不要提交到公开仓库）。
-GLM_API_KEY = os.environ.get(
-    "GLM_API_KEY", "6a31acdcb7bb456b99468eb2d36aabff.Qh7Hks46a5Xr4QPM")
+# API Key 一律不写进源码：优先读设置窗口保存的注册表，其次读环境变量
+# GLM_API_KEY。两者都没有时留空，界面会提示去设置里填写。
+GLM_API_KEY = os.environ.get("GLM_API_KEY", "")
 GLM_MODEL = "glm-5.3-flash"          # 默认模型（新一代旗舰；可在界面中切换）
 QWEN_MODEL = "qwen3.8-flash"
 QWEN_ENDPOINT = "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"
@@ -40,28 +40,40 @@ LOCAL_QWEN_MODEL = "local-qwen3.6"
 LOCAL_QWEN_ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions"
 # 菜单标识与推理服务注册的模型 ID 分开，换 GGUF 时可用环境变量覆盖。
 LOCAL_QWEN_DEFAULT_ID = r"models\Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-IQ2_M.gguf"
-# 模型目录供界面共用；请求按模型选择服务商。
-GLM_MODEL_CHOICES = ["glm-5.3-flash", "glm-4.7-flash",
-                     "glm-4.5-flash", "glm-4-flash-250414", QWEN_MODEL, LOCAL_QWEN_MODEL]
-GLM_MODEL_NAMES = {
-    LOCAL_QWEN_MODEL: "本地千问3.6",
-    QWEN_MODEL: "Qwen3.8-Flash（阿里云百炼）",
-    "glm-5.3-flash": "GLM-5.3-Flash（新一代旗舰）",
-    "glm-4.7-flash": "GLM-4.7-Flash（写作/中文增强）",
-    "glm-4.5-flash": "GLM-4.5-Flash（均衡快速）",
-    "glm-4-flash-250414": "GLM-4-Flash-250414（轻量极速）",
-}
-# 侧栏只有 232px 宽，下拉框里塞不下「（新一代旗舰）」这类后缀，会被截成
-# 「GLM-5.3-Flash（新一…」。所以另给一套短名：界面里的下拉框用短名，报告与
-# 提示保留全名（全名放进下拉框的 tooltip，信息不丢）。
-GLM_MODEL_SHORT = {
-    LOCAL_QWEN_MODEL: "本地千问3.6",
-    QWEN_MODEL: "Qwen3.8-Flash",
-    "glm-5.3-flash": "GLM-5.3-Flash",
-    "glm-4.7-flash": "GLM-4.7-Flash",
-    "glm-4.5-flash": "GLM-4.5-Flash",
-    "glm-4-flash-250414": "GLM-4-Flash",
-}
+# 模型目录不再写死在这里：设置窗口里勾选的提供商与模型存在 providers.json，
+# 这里只做一次镜像，让老的调用方（GLM_MODEL_CHOICES / GLM_MODEL_NAMES）继续可用。
+GLM_MODEL_CHOICES = []
+GLM_MODEL_NAMES = {}
+GLM_MODEL_SHORT = {}
+GLM_NAME_TO_ID = {}
+GLM_SHORT_TO_ID = {}
+
+
+def sync_models():
+    """把 providers 注册表镜像成模块级目录；设置窗口改完模型后调用。"""
+    global GLM_MODEL, GLM_MODEL_CHOICES, GLM_MODEL_NAMES, GLM_MODEL_SHORT
+    global GLM_NAME_TO_ID, GLM_SHORT_TO_ID
+    broken = False
+    try:
+        # 只镜像「设置里勾选用于审读」的模型：侧栏下拉框就只出现这几项。
+        entries = _PROV.model_entries(only_selected=True)
+    except Exception:
+        entries = []
+        broken = True
+    # 只有「注册表读不出来」才退回内置三家的默认值。用户主动把勾选全取消
+    # 是一个合法状态，要让它真的空着，主页才能提示去设置里添加模型。
+    if not entries and broken:
+        entries = [(LOCAL_QWEN_MODEL, "本地千问3.6", "本地千问3.6"),
+                   (QWEN_MODEL, "Qwen3.8-Flash", "Qwen3.8-Flash（阿里云百炼）"),
+                   ("glm-5.3-flash", "GLM-5.3-Flash", "GLM-5.3-Flash（新一代旗舰）")]
+    GLM_MODEL_CHOICES = [mid for mid, _short, _full in entries]
+    GLM_MODEL_SHORT = {mid: short for mid, short, _full in entries}
+    GLM_MODEL_NAMES = {mid: full for mid, _short, full in entries}
+    GLM_NAME_TO_ID = {full: mid for mid, full in GLM_MODEL_NAMES.items()}
+    GLM_SHORT_TO_ID = {short: mid for mid, short in GLM_MODEL_SHORT.items()}
+    if GLM_MODEL not in GLM_MODEL_CHOICES and GLM_MODEL_CHOICES:
+        # 原来选的模型被取消勾选/删掉了：落到目录里的第一个，别让请求打到不存在的模型
+        GLM_MODEL = GLM_MODEL_CHOICES[0]
 # 支持并默认开启「深度思考」的模型：本程序要求直接输出 JSON，
 # 对这些模型显式传 thinking={"type":"disabled"} 关闭推理（更快、JSON 更稳）。
 # glm-4-flash-250414 本身没有推理能力，无需传该参数。
@@ -76,13 +88,15 @@ _GLM_ALWAYS_THINK = {"glm-5.3-flash"}
 
 def _think_params():
     """返回该模型应当附带的推理控制参数（合并进请求体 / SDK kwargs）。"""
+    if _is_deepseek(GLM_MODEL):
+        # DeepSeek 思考模式默认开启、effort 默认 high：审读只要最终 JSON，
+        # 思维链既拖慢速度又占输出配额，这里显式关掉（官方 OpenAI 格式写法）。
+        return {"thinking": {"type": "disabled"}}
     if GLM_MODEL in _GLM_ALWAYS_THINK:
         return {"reasoning_effort": "low"}
     if GLM_MODEL in _GLM_THINK_OFF:
         return {"thinking": {"type": "disabled"}}
     return {}
-GLM_NAME_TO_ID = {v: k for k, v in GLM_MODEL_NAMES.items()}
-GLM_SHORT_TO_ID = {v: k for k, v in GLM_MODEL_SHORT.items()}
 
 
 def glm_display_name():
@@ -116,6 +130,13 @@ def set_glm_enabled(on):
     GLM_ENABLED = bool(on)
     GLM_LAST_ERROR = "" if GLM_ENABLED else "已关闭在线审读（本地模式）"
     return GLM_ENABLED
+
+
+# 启动时就把注册表镜像成模块级目录：一打开就是正确的模型列表。
+try:
+    sync_models()
+except Exception:
+    pass
 
 
 GLM_ENDPOINT = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
@@ -308,13 +329,37 @@ def glm_status_word():
     return "尚未连通"
 
 
+def _is_deepseek(model):
+    """模型是否走 DeepSeek（内置 deepseek 提供商，或自定义但地址指向它）。"""
+    prov = _provider_of(model) or {}
+    return prov.get("kind") == "deepseek"
+
+
+def _provider_of(model):
+    """模型属于哪个提供商；注册表读不出来时返回 None（走老的常量分支）。"""
+    try:
+        return _PROV.provider_for_model(model)
+    except Exception:
+        return None
+
+
 def _model_api_key(model):
+    """Key 一律来自 providers 注册表（界面里填的 > 环境变量 > 内置默认）。"""
+    prov = _provider_of(model)
+    if prov:
+        try:
+            return _PROV.api_key(prov["id"])
+        except Exception:
+            pass
     if model == QWEN_MODEL:
-        return os.environ.get("DASHSCOPE_API_KEY", "sk-ws-H.XHYYEPP.rUr5.MEUCIQDC9RoQu-TLltzV5mrMmIQKwPPdP380lGNUltlnY7UENAIgQ2Ye0OFj_2Gec4bS9M3I0WLPeZEibiwufk44JIC1sLg").strip()
+        return os.environ.get("DASHSCOPE_API_KEY", "").strip()
     return GLM_API_KEY
 
 
 def _missing_key_message(model):
+    prov = _provider_of(model)
+    if prov:
+        return "未配置 %s 的 API Key" % (prov.get("name") or prov["id"])
     return ("未配置 DASHSCOPE_API_KEY（阿里云百炼）" if model == QWEN_MODEL
             else "未配置 GLM_API_KEY")
 
@@ -406,7 +451,7 @@ def _glm_client():
     global _GLM_CLIENT
     if _GLM_CLIENT is None:
         from zai import ZhipuAiClient
-        _GLM_CLIENT = ZhipuAiClient(api_key=GLM_API_KEY)
+        _GLM_CLIENT = ZhipuAiClient(api_key=_model_api_key(GLM_MODEL) or GLM_API_KEY)
     return _GLM_CLIENT
 
 
@@ -464,8 +509,10 @@ def _glm_ask_urllib(system, user, max_tokens=1800, timeout=_GLM_HTTP_TIMEOUT):
     """本地千问、百炼兼容接口及智谱直连。"""
     import urllib.request, urllib.error
     model = GLM_MODEL
-    qwen = model == QWEN_MODEL
-    local = model == LOCAL_QWEN_MODEL
+    prov = _provider_of(model) or {}
+    kind = prov.get("kind") or ""
+    qwen = model == QWEN_MODEL or kind == "qwen"
+    local = model == LOCAL_QWEN_MODEL or kind == "local"
     api_key = "" if local else _model_api_key(model)
     if not local and not api_key:
         raise _GlmAuthError(_missing_key_message(model))
@@ -485,7 +532,15 @@ def _glm_ask_urllib(system, user, max_tokens=1800, timeout=_GLM_HTTP_TIMEOUT):
         body["chat_template_kwargs"] = {"enable_thinking": False}
     else:
         body.update({"enable_thinking": False} if qwen else _think_params())
-    endpoint = LOCAL_QWEN_ENDPOINT if local else (QWEN_ENDPOINT if qwen else GLM_ENDPOINT)
+    # 接口地址按提供商走：设置窗口里改过 API 地址时立刻生效（自定义提供商全靠这条）。
+    endpoint = ""
+    if prov.get("id"):
+        try:
+            endpoint = _PROV.endpoint(prov["id"], "/chat/completions")
+        except Exception:
+            endpoint = ""
+    if not endpoint:
+        endpoint = LOCAL_QWEN_ENDPOINT if local else (QWEN_ENDPOINT if qwen else GLM_ENDPOINT)
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
@@ -515,7 +570,10 @@ def _glm_ask_urllib(system, user, max_tokens=1800, timeout=_GLM_HTTP_TIMEOUT):
         if not local and exc.code in (401, 403):
             raise _GlmAuthError("API Key 无效或无权访问该模型（HTTP %d）" % exc.code)
         # 429 / 5xx / 其它状态码都按临时故障处理，稍后重试通常能恢复
-        provider = "本地千问3.6" if local else ("阿里云百炼" if qwen else "智谱")
+        provider = (prov.get("name") or ("本地千问3.6" if local else
+                                         ("阿里云百炼" if qwen else
+                                          ("DeepSeek" if _is_deepseek(model)
+                                           else "智谱"))))
         raise _GlmTransientError("%s请求失败（HTTP %d）" % (provider, exc.code))
     except Exception as exc:                       # 网络错误 / 超时
         raise _GlmTransientError("网络请求失败：%s" % exc)
@@ -539,9 +597,12 @@ def _glm_ask(system, user, max_tokens=1800, timeout=_GLM_HTTP_TIMEOUT):
     优先使用官方 zai-sdk（ZhipuAiClient，需 pip install zai-sdk）；
     若未安装 zai-sdk，则自动回退到内置 urllib 直连（零第三方依赖）。
     抛出 _GlmTransientError 表示可重试的临时故障；其它异常为硬故障。"""
-    if GLM_MODEL in (QWEN_MODEL, LOCAL_QWEN_MODEL):
+    # 自定义提供商只保证 OpenAI 兼容协议：一律走 urllib 直连，不塞给智谱 SDK。
+    prov = _provider_of(GLM_MODEL) or {}
+    if (prov.get("kind") in ("custom", "deepseek")
+            or GLM_MODEL in (QWEN_MODEL, LOCAL_QWEN_MODEL)):
         return _glm_ask_urllib(system, user, max_tokens, timeout)
-    if not GLM_API_KEY:
+    if not _model_api_key(GLM_MODEL):
         raise _GlmAuthError(_missing_key_message(GLM_MODEL))
 
     # ---- 优先：官方 zai-sdk ----

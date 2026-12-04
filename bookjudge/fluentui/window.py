@@ -377,6 +377,135 @@ class NavPane(QWidget):
             button.update()
 
 
+class _GearButton(QWidget):
+    """侧栏的齿轮设置按钮。
+
+    自绘而不是用 Button：FluentQt 的按钮带内边距和最小宽度，塞进窄侧栏后
+    会把「深色模式」挤到换行。这里固定 26×26，悬停时底色渐显、按下缩放
+    0.90，点击后齿轮转 90° 再打开设置窗口。
+    """
+
+    clicked = Signal()
+
+    SIZE = 26
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setToolTip("设置 · 模型与提供商")
+        self.setAccessibleName("设置")
+        self._hover = 0.0
+        self._press = 1.0
+        self._spin = 0.0
+        self._hover_anim = QVariantAnimation(self)
+        self._hover_anim.setDuration(160)
+        self._hover_anim.valueChanged.connect(self._on_hover)
+        self._press_anim = QVariantAnimation(self)
+        self._press_anim.setDuration(180)
+        self._press_anim.valueChanged.connect(self._on_press)
+        self._spin_anim = QVariantAnimation(self)
+        self._spin_anim.setDuration(520)
+        self._spin_anim.valueChanged.connect(self._on_spin)
+
+    def _on_hover(self, value):
+        self._hover = float(value)
+        self.update()
+
+    def _on_press(self, value):
+        self._press = float(value)
+        self.update()
+
+    def _on_spin(self, value):
+        self._spin = float(value)
+        self.update()
+
+    def _animate_hover(self, target):
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(self._hover)
+        self._hover_anim.setEndValue(float(target))
+        self._hover_anim.start()
+
+    def enterEvent(self, e):
+        self._animate_hover(1.0)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._animate_hover(0.0)
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._press_anim.stop()
+            self._press_anim.setStartValue(self._press)
+            self._press_anim.setEndValue(0.90)
+            self._press_anim.start()
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._press_anim.stop()
+            self._press_anim.setStartValue(self._press)
+            self._press_anim.setEndValue(1.0)
+            self._press_anim.start()
+            if self.rect().contains(e.position().toPoint()):
+                self.bump()
+                self.clicked.emit()
+        super().mouseReleaseEvent(e)
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.bump()
+            self.clicked.emit()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def bump(self):
+        """点击时齿轮转 90°：既有反馈，也不至于把齿轮转成一团模糊。"""
+        if reduced_motion():
+            return
+        self._spin_anim.stop()
+        self._spin_anim.setStartValue(0.0)
+        self._spin_anim.setEndValue(1.0)
+        self._spin_anim.start()
+
+    def paintEvent(self, _e):
+        import math as _m
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        cx, cy = self.width() / 2, self.height() / 2
+        scale = self._press
+        p.translate(cx, cy)
+        p.scale(scale, scale)
+        p.translate(-cx, -cy)
+        if self._hover > 0.01 or self.hasFocus():
+            colour = QColor(T.hex_of("accent_soft" if self.hasFocus() else "card_alt"))
+            colour.setAlphaF(max(self._hover, 0.55 if self.hasFocus() else 0.0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(colour)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 6, 6)
+        # 齿轮：一圈 8 个齿 + 中心孔，用旋转角做「咬合转动」的观感
+        angle = self._spin * 90.0
+        p.save()
+        p.translate(cx, cy)
+        p.rotate(angle)
+        pen = QPen(QColor(T.hex_of("body" if self._hover > 0.4 else "dim")), 1.5,
+                   Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        radius = 6.4
+        for i in range(8):
+            a = _m.radians(i * 45)
+            p.drawLine(QPointF(_m.cos(a) * (radius - 1.6), _m.sin(a) * (radius - 1.6)),
+                       QPointF(_m.cos(a) * (radius + 2.0), _m.sin(a) * (radius + 2.0)))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(0, 0), radius, radius)
+        p.drawEllipse(QPointF(0, 0), 2.4, 2.4)
+        p.restore()
+
+
 class ProgressOverlay(QWidget):
     """分析进度浮层：一条 1% → 100% 的进度条 + 当前在做什么。
 
@@ -856,6 +985,11 @@ class JudgeWindow(Window):
         self.model_picker = ModelPicker(choices, GLM.GLM_MODEL)
         self.model_picker.set_tooltip_bubble(self._tooltip_bubble)
         self.model_picker.selected.connect(self._set_model)
+        self.model_picker.goto_settings.connect(self._open_settings)
+        if not choices:
+            # 冷启动时一个模型都没勾选：构造时目录是空的，这里直接进空态，
+            # 别等下一次改设置才提示。
+            self.model_picker.set_empty(True)
         model_layout.addWidget(self.model_picker)
         model_slot = SettingsRow(model)
         self.model_picker.height_changed.connect(lambda: model_slot.set_frame(*model_slot.state))
@@ -901,7 +1035,14 @@ class JudgeWindow(Window):
 
         row_theme = QHBoxLayout()
         row_theme.setSpacing(8)
-        row_theme.addWidget(Txt("深色模式", 12.5, False, "body"))
+        # 齿轮放在「深色模式」左边：整块左对齐，文字右移 2px 让齿轮有呼吸位，
+        # 不改变右侧开关的位置。
+        self.btn_settings = _GearButton(w)
+        self.btn_settings.clicked.connect(self._open_settings)
+        row_theme.addWidget(self.btn_settings, 0)
+        self.lbl_theme = Txt("深色模式", 12.5, False, "body")
+        self.lbl_theme.setContentsMargins(2, 0, 0, 0)
+        row_theme.addWidget(self.lbl_theme, 0)
         row_theme.addStretch(1)
         self.sw_theme = JellyToggle()
         self.sw_theme.setIsOn(T.is_dark(), animate=False)
@@ -1212,6 +1353,55 @@ class JudgeWindow(Window):
     def _set_model(self, model_id):
         GLM.set_glm_model(model_id)
         self.refresh_conn()
+
+    # ------------------------------------------------------------------ #
+    # 设置窗口（模型 / 提供商）
+    # ------------------------------------------------------------------ #
+    def _open_settings(self):
+        """齿轮点击：先弹一下按钮，再让设置面板带背景变暗渐显弹出。"""
+        panel = getattr(self, "_settings", None)
+        if panel is None:
+            from .settings_window import SettingsWindow
+            panel = SettingsWindow(self)
+            panel.changed.connect(self._on_providers_changed)
+            panel.closed.connect(self._on_settings_closed)
+            self._settings = panel
+        panel.open_panel()
+
+    def _on_settings_closed(self):
+        self._settings = None
+
+    def _on_providers_changed(self):
+        """设置窗口里改了模型/Key：重建侧栏下拉框并刷新连接状态。"""
+        try:
+            GLM.sync_models()
+        except Exception:
+            pass
+        self._rebuild_model_picker()
+        self.refresh_conn()
+
+    def _rebuild_model_picker(self):
+        entries = list(GLM.GLM_MODEL_CHOICES or [])
+        if not entries:
+            # 一个模型都没勾选：下拉框里没有可选项，头部改成一句提示，
+            # 点它直接进设置。旧实现直接 return，于是侧栏留着一片空白，
+            # 用户看不出该去哪里补模型。
+            try:
+                self.model_picker.set_empty(True)
+                self.model_picker.set_open(False, animate=False)
+            except Exception:
+                pass
+            return
+        current = GLM.GLM_MODEL if GLM.GLM_MODEL in entries else entries[0]
+        if current != GLM.GLM_MODEL:
+            GLM.set_glm_model(current)
+        choices = [(key, GLM.glm_short_name(key), GLM.GLM_MODEL_NAMES.get(key, key))
+                   for key in entries]
+        try:
+            self.model_picker.set_empty(False)
+            self.model_picker.set_choices(choices, current)
+        except Exception:
+            return
     def _set_ai(self, on):
         GLM.set_glm_enabled(on)
         self.refresh_conn()

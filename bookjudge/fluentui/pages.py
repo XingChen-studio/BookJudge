@@ -336,8 +336,26 @@ class BasePage(Page):
         晚 `delay` 毫秒起步，等骨架先退掉大半，两层就不会叠在一起看。
         """
         items = self._enter_items()
-        for i, w in enumerate(items):
-            delay_i = int(delay + i * step)
+        # 首屏之下的块不参与这轮错峰：它们此刻在屏幕外，播了也看不见，却会
+        # 把 _revealed 置成 True，等滚到视口时滚动显现就认为「已经出现过」而
+        # 不再浮现——等于白丢了整页下半部分的入场。这里让它们保持 hold，
+        # 交回给 ChartScroll 的滚动显现。
+        on_screen, off_screen = self._split_visible()
+        if off_screen:
+            for w in off_screen:
+                try:
+                    w._revealed = False
+                except Exception:
+                    pass
+            visible_set = set(id(w) for w in on_screen)
+        else:
+            visible_set = None
+        slot = 0      # 只给真正会浮现的块编号，避免屏幕外的块占掉时间槽
+        for w in items:
+            if visible_set is not None and id(w) not in visible_set:
+                continue
+            delay_i = int(delay + slot * step)
+            slot += 1
             if hasattr(w, "reveal_show"):
                 fn = (lambda w=w: widgets._safe_call2(w, "reveal_show", duration))
             else:
